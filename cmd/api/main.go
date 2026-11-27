@@ -125,7 +125,7 @@ func main() {
 	r.Get("/health", func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"status": "dio bessia" , "message": "API operative"}`))
+		w.Write([]byte(`{"status": "ok", "message": "API operative"}`))
 	})
 
 	r.Get("/swagger/*", httpSwagger.WrapHandler)
