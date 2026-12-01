@@ -5,7 +5,6 @@ import (
 	"log"
 	"net/http"
 	"os" // lettura delle variabili
-	"path/filepath"
 
 	"github.com/adrianopiccinini/roccia-fit-api/pkg/controllers"
 	"github.com/adrianopiccinini/roccia-fit-api/pkg/database"
@@ -118,9 +117,11 @@ func main() {
 	r.Use(chiMiddleware.Recoverer) // Impedisce al server di crashare se ce un errore grave
 
 	// ESPOSIZIONE DEI FILE STATICI: permette di visualizzare le foto tramite URL
-	workDir, _ := os.Getwd()
-	filesDir := http.Dir(filepath.Join(workDir, "uploads"))
-	r.Handle("/uploads/*", http.StripPrefix("/uploads", http.FileServer(filesDir)))
+	/*
+		workDir, _ := os.Getwd()
+		filesDir := http.Dir(filepath.Join(workDir, "uploads"))
+		r.Handle("/uploads/*", http.StripPrefix("/uploads", http.FileServer(filesDir)))
+	*/
 
 	r.Get("/health", func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
