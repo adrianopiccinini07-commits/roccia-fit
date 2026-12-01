@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 	"time"
 
+	"github.com/adrianopiccinini/roccia-fit-api/pkg/middleware"
 	"github.com/adrianopiccinini/roccia-fit-api/pkg/models"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -17,57 +17,55 @@ type UtenteController struct {
 	DB *gorm.DB
 }
 
-// CreaUtente godoc
-// @Summary Crea utente (Admin)
-// @Description Inserisce un nuovo utente manualmente nel database
-// @Tags Utenti
-// @Accept json
-// @Produce json
-// @Param utente body models.Utente true "Dati utente"
-// @Security BearerAuth
-// @Success 201 {object} models.Utente
-// @Router /utenti [post]
+type UpdateUtenteReq struct {
+	Nome      string `json:"Nome"`
+	Cognome   string `json:"Cognome"`
+	Email     string `json:"Email"`
+	Telefono  string `json:"Telefono"`
+	Categoria string `json:"Categoria"`
+}
+
+func puoAccedere(r *http.Request, targetID string) bool {
+	authID, ruolo := middleware.GetAuthUser(r)
+	return authID == targetID || ruolo == "COACH"
+}
+
 func (c *UtenteController) CreaUtente(w http.ResponseWriter, r *http.Request) {
+	_, ruolo := middleware.GetAuthUser(r)
+	if ruolo != "COACH" {
+		http.Error(w, "Accesso negato: solo i Coach possono creare utenti manualmente", http.StatusForbidden)
+		return
+	}
 
 	var nuovoUtente models.Utente
-
-	// 1. Decodifica il JSON inviato dall'app e lo inserisce nella struct
-	err := json.NewDecoder(r.Body).Decode(&nuovoUtente)
-	if err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&nuovoUtente); err != nil {
 		http.Error(w, "Errore nella lettura dei dati", http.StatusBadRequest)
 		return
 	}
 
-	// creiamo il nuovo id del utente da inserire
 	nuovoUtente.ID = uuid.New().String()
+	if nuovoUtente.CF == "" {
+		nuovoUtente.CF = uuid.New().String()
+	}
 
-	// salviamo il nuovo Utente nel database tramite GORM
-	risultato := c.DB.Create(&nuovoUtente)
-	if risultato.Error != nil {
+	if risultato := c.DB.Create(&nuovoUtente); risultato.Error != nil {
 		http.Error(w, "Errore durante il salvataggio nel database", http.StatusBadRequest)
 		return
 	}
 
-	// risponde all app con il nuovo utente appena creato
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(nuovoUtente)
 }
 
-// CreaUtentiMultipli godoc
-// @Summary Creazione massiva utenti
-// @Description Inserisce un array di utenti in un colpo solo
-// @Tags Utenti
-// @Accept json
-// @Produce json
-// @Param utenti body []models.Utente true "Array di utenti"
-// @Security BearerAuth
-// @Success 201 {array} models.Utente
-// @Router /utenti/bulk [post]
 func (c *UtenteController) CreaUtentiMultipli(w http.ResponseWriter, r *http.Request) {
+	_, ruolo := middleware.GetAuthUser(r)
+	if ruolo != "COACH" {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
 
 	var nuoviUtenti []models.Utente
-
 	if err := json.NewDecoder(r.Body).Decode(&nuoviUtenti); err != nil {
 		http.Error(w, "Errore nella lettura dei dati multipli", http.StatusBadRequest)
 		return
@@ -75,6 +73,9 @@ func (c *UtenteController) CreaUtentiMultipli(w http.ResponseWriter, r *http.Req
 
 	for i := range nuoviUtenti {
 		nuoviUtenti[i].ID = uuid.New().String()
+		if nuoviUtenti[i].CF == "" {
+			nuoviUtenti[i].CF = uuid.New().String()
+		}
 	}
 
 	if risultato := c.DB.Create(&nuoviUtenti); risultato.Error != nil {
@@ -83,24 +84,22 @@ func (c *UtenteController) CreaUtentiMultipli(w http.ResponseWriter, r *http.Req
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(nuoviUtenti)
 }
 
-// GetUtenti godoc
-// @Summary Elenco utenti
-// @Description Recupera la lista di tutti gli utenti registrati
-// @Tags Utenti
-// @Produce json
-// @Security BearerAuth
-// @Success 200 {array} models.Utente
-// @Router /utenti [get]
 func (c *UtenteController) GetUtenti(w http.ResponseWriter, r *http.Request) {
+	_, ruolo := middleware.GetAuthUser(r)
 	var utenti []models.Utente
 
-	risultato := c.DB.Find(&utenti)
-	if risultato.Error != nil {
-		http.Error(w, "Errore durante il recupero degli utenti", http.StatusBadRequest)
+	query := c.DB
+	// Se non sei un COACH, puoi vedere solo i profili COACH (es. per aprire la chat)
+	if ruolo != "COACH" {
+		query = query.Where("UPPER(ruolo) = ?", "COACH")
+	}
+
+	if err := query.Find(&utenti).Error; err != nil {
+		http.Error(w, "Errore durante il recupero degli utenti", http.StatusInternalServerError)
 		return
 	}
 
@@ -109,19 +108,12 @@ func (c *UtenteController) GetUtenti(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(utenti)
 }
 
-// GetUtenteByID godoc
-// @Summary Singolo utente
-// @Description Recupera i dettagli di uno specifico utente tramite ID
-// @Tags Utenti
-// @Produce json
-// @Param id path string true "ID Utente"
-// @Security BearerAuth
-// @Success 200 {object} models.Utente
-// @Router /utenti/{id} [get]
 func (c *UtenteController) GetUtenteByID(w http.ResponseWriter, r *http.Request) {
-
-	// Estraiamo il valore id dall'URL
 	id := chi.URLParam(r, "id")
+	if !puoAccedere(r, id) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
 
 	var utente models.Utente
 	if err := c.DB.First(&utente, "id = ?", id).Error; err != nil {
@@ -134,69 +126,94 @@ func (c *UtenteController) GetUtenteByID(w http.ResponseWriter, r *http.Request)
 	json.NewEncoder(w).Encode(utente)
 }
 
-// UpdateUtente godoc
-// @Summary Aggiorna utente
-// @Description Modifica i dati di un utente esistente
-// @Tags Utenti
-// @Accept json
-// @Produce json
-// @Param id path string true "ID Utente"
-// @Param utente body models.Utente true "Dati da aggiornare"
-// @Security BearerAuth
-// @Success 200 {object} models.Utente
-// @Router /utenti/{id} [put]
 func (c *UtenteController) UpdateUtente(w http.ResponseWriter, r *http.Request) {
-
 	id := chi.URLParam(r, "id")
+	if !puoAccedere(r, id) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
+
 	var utente models.Utente
 	if err := c.DB.First(&utente, "id = ?", id).Error; err != nil {
 		http.Error(w, "Utente non trovato", http.StatusNotFound)
 		return
 	}
 
-	// decodifichiamo le modifiche inviate dal client
-	var datiAggiornati models.Utente
-	if err := json.NewDecoder(r.Body).Decode(&datiAggiornati); err != nil {
+	var req UpdateUtenteReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Dati non validi", http.StatusBadRequest)
 		return
 	}
 
-	// applichiamo i nuovi dati al DB
-	c.DB.Model(&utente).Updates(datiAggiornati)
+	// Whitelist: impedisce di modificare Ruolo, PuntiXP, Livello o Password da questo endpoint
+	if req.Nome != "" {
+		utente.Nome = req.Nome
+	}
+	if req.Cognome != "" {
+		utente.Cognome = req.Cognome
+	}
+	if req.Email != "" {
+		utente.Email = req.Email
+	}
+	if req.Telefono != "" {
+		utente.Telefono = req.Telefono
+	}
+	if req.Categoria != "" {
+		utente.Categoria = req.Categoria
+	}
+
+	if err := c.DB.Save(&utente).Error; err != nil {
+		http.Error(w, "Errore durante l'aggiornamento", http.StatusInternalServerError)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(utente)
 }
 
-// DeleteUtente godoc
-// @Summary Elimina utente
-// @Description Rimuove un utente dal database
-// @Tags Utenti
-// @Produce json
-// @Param id path string true "ID Utente"
-// @Security BearerAuth
-// @Success 200 {string} string "Utente eliminato"
-// @Router /utenti/{id} [delete]
+// DeleteUtente esegue la cancellazione definitiva GDPR (Art. 17) di tutti i dati dell'utente
 func (c *UtenteController) DeleteUtente(w http.ResponseWriter, r *http.Request) {
-
 	id := chi.URLParam(r, "id")
-	if err := c.DB.Delete(&models.Utente{}, "id = ?", id).Error; err != nil {
-		http.Error(w, "Errore durante l'eliminazione", http.StatusInternalServerError)
+	if !puoAccedere(r, id) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
+
+	err := c.DB.Transaction(func(tx *gorm.DB) error {
+		tx.Unscoped().Where("atleta_id = ?", id).Delete(&models.CheckIn{})
+		tx.Unscoped().Where("id_atleta = ?", id).Delete(&models.PesoCorporeo{})
+		tx.Unscoped().Where("id_atleta = ?", id).Delete(&models.CheckFoto{})
+		tx.Unscoped().Where("id_mittente = ? OR id_destinatario = ?", id, id).Delete(&models.Messaggio{})
+		tx.Unscoped().Where("id_atleta = ?", id).Delete(&models.Feedback{})
+		tx.Unscoped().Where("id_atleta = ?", id).Delete(&models.ProtocolloCardio{})
+		tx.Unscoped().Where("id_atleta = ?", id).Delete(&models.Dieta{})
+		tx.Unscoped().Where("id_atleta = ?", id).Delete(&models.SchedaAllenamento{})
+		tx.Unscoped().Where("id_atleta = ?", id).Delete(&models.Allenamento{})
+
+		return tx.Unscoped().Delete(&models.Utente{}, "id = ?", id).Error
+	})
+
+	if err != nil {
+		http.Error(w, "Errore durante l'eliminazione dell'account", http.StatusInternalServerError)
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(`{"message": "Utente eliminato con successo"}`))
+	w.Write([]byte(`{"message": "Account e tutti i dati associati eliminati definitivamente"}`))
 }
 
 func (c *UtenteController) AggiungiXP(w http.ResponseWriter, r *http.Request) {
 	idAtleta := chi.URLParam(r, "id")
+	if !puoAccedere(r, idAtleta) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
+
 	var input struct {
 		XP int `json:"xp"`
 	}
-
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		http.Error(w, "JSON non valido", http.StatusBadRequest)
 		return
@@ -208,15 +225,11 @@ func (c *UtenteController) AggiungiXP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Aggiungiamo i punti
 	utente.PuntiXP += input.XP
-
-	// Logica di level-up (ogni livello richiede livello * 100 XP)
-	xpNecessario := utente.Livello * 100
-	if utente.PuntiXP >= xpNecessario {
-		utente.PuntiXP -= xpNecessario
-		utente.Livello++
+	if utente.PuntiXP < 0 {
+		utente.PuntiXP = 0
 	}
+	utente.Livello = (utente.PuntiXP / 100) + 1
 
 	c.DB.Save(&utente)
 
@@ -224,72 +237,101 @@ func (c *UtenteController) AggiungiXP(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(utente)
 }
 
-// 1. GESTIONE DEI CHECK-IN E XP
 func (c *UtenteController) GestisciCheckIn(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	idAtleta, _ := strconv.Atoi(idStr)
+	idAtleta := chi.URLParam(r, "id")
+	authID, _ := middleware.GetAuthUser(r)
+	if authID != idAtleta {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
 
 	var payload struct {
 		TipoTask string `json:"tipo_task"`
 		XPGained int    `json:"xp_gained"`
 		Data     string `json:"data"`
 	}
-	json.NewDecoder(r.Body).Decode(&payload)
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		http.Error(w, "JSON non valido", http.StatusBadRequest)
+		return
+	}
 
-	dataTask, _ := time.Parse("2006-01-02", payload.Data)
+	dataTask, err := time.Parse("2006-01-02", payload.Data)
+	if err != nil {
+		dataTask = time.Now().Truncate(24 * time.Hour)
+	}
 
 	var checkin models.CheckIn
 	c.DB.Where("atleta_id = ? AND data = ?", idAtleta, dataTask).FirstOrCreate(&checkin, models.CheckIn{
-		AtletaID: idStr,
+		AtletaID: idAtleta,
 		Data:     dataTask,
 	})
 
-	// Toggle della spunta in base al task ricevuto
+	var nuovoStato bool
 	switch payload.TipoTask {
 	case "allenamento":
 		checkin.AllenamentoCompletato = !checkin.AllenamentoCompletato
+		nuovoStato = checkin.AllenamentoCompletato
 	case "dieta":
 		checkin.DietaCompletata = !checkin.DietaCompletata
+		nuovoStato = checkin.DietaCompletata
 	case "cardio":
 		checkin.CardioCompletato = !checkin.CardioCompletato
+		nuovoStato = checkin.CardioCompletato
+	default:
+		http.Error(w, "Tipo task non valido", http.StatusBadRequest)
+		return
 	}
 
-	checkin.XPGained += payload.XPGained
+	deltaXP := payload.XPGained
+	if !nuovoStato {
+		deltaXP = -payload.XPGained
+	}
+
+	checkin.XPGained += deltaXP
+	if checkin.XPGained < 0 {
+		checkin.XPGained = 0
+	}
 	c.DB.Save(&checkin)
 
-	// Aggiornamento livello Utente
 	var utente models.Utente
-	c.DB.First(&utente, idAtleta)
-	utente.PuntiXP += payload.XPGained
-
-	// Logica Level-Up
-	xpNecessari := utente.Livello * 100
-	if utente.PuntiXP >= xpNecessari {
-		utente.PuntiXP -= xpNecessari
-		utente.Livello++
+	if err := c.DB.First(&utente, "id = ?", idAtleta).Error; err == nil {
+		utente.PuntiXP += deltaXP
+		if utente.PuntiXP < 0 {
+			utente.PuntiXP = 0
+		}
+		utente.Livello = (utente.PuntiXP / 100) + 1
+		c.DB.Save(&utente)
 	}
-	c.DB.Save(&utente)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(utente)
 }
 
-// 2. GESTIONE DELL'ACQUA
 func (c *UtenteController) GestisciAcqua(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	idAtleta, _ := strconv.Atoi(idStr)
+	idAtleta := chi.URLParam(r, "id")
+	authID, _ := middleware.GetAuthUser(r)
+	if authID != idAtleta {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
 
 	var payload struct {
 		Litri float64 `json:"litri"`
 		Data  string  `json:"data"`
 	}
-	json.NewDecoder(r.Body).Decode(&payload)
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		http.Error(w, "JSON non valido", http.StatusBadRequest)
+		return
+	}
 
-	dataTask, _ := time.Parse("2006-01-02", payload.Data)
+	dataTask, err := time.Parse("2006-01-02", payload.Data)
+	if err != nil {
+		dataTask = time.Now().Truncate(24 * time.Hour)
+	}
 
 	var checkin models.CheckIn
 	c.DB.Where("atleta_id = ? AND data = ?", idAtleta, dataTask).FirstOrCreate(&checkin, models.CheckIn{
-		AtletaID: idStr,
+		AtletaID: idAtleta,
 		Data:     dataTask,
 	})
 
@@ -299,13 +341,15 @@ func (c *UtenteController) GestisciAcqua(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusOK)
 }
 
-// 3. RECUPERO DELLO STORICO (PER CALENDARIO E PAGINA STORICO)
 func (c *UtenteController) GetStoricoAtleta(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	var checkins []models.CheckIn
+	idAtleta := chi.URLParam(r, "id")
+	if !puoAccedere(r, idAtleta) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
 
-	// Ordina dal più recente (Oggi) al più vecchio
-	c.DB.Where("atleta_id = ?", idStr).Order("data desc").Find(&checkins)
+	var checkins []models.CheckIn
+	c.DB.Where("atleta_id = ?", idAtleta).Order("data desc").Find(&checkins)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(checkins)
@@ -318,26 +362,19 @@ type AtletaRank struct {
 	Rank  int    `json:"rank"`
 }
 
-// GetClassifica calcola e restituisce la leaderboard globale
 func (c *UtenteController) GetClassifica(w http.ResponseWriter, r *http.Request) {
 	var utenti []models.Utente
 
-	// Recuperiamo solo gli atleti, ordinati per XP
 	if err := c.DB.Where("LOWER(ruolo) = ?", "atleta").Order("punti_xp DESC").Limit(50).Find(&utenti).Error; err != nil {
 		http.Error(w, "Errore nel recupero della classifica", http.StatusInternalServerError)
 		return
 	}
 
-	// Inizializza una slice vuota (evita di restituire "null" al frontend)
-	classifica := make([]AtletaRank, 0)
-
+	classifica := make([]AtletaRank, 0, len(utenti))
 	for i, u := range utenti {
 		classifica = append(classifica, AtletaRank{
-			// Convertiamo l'ID direttamente in stringa senza controlli nil
-			ID:   fmt.Sprintf("%v", u.ID),
-			Nome: u.Nome,
-			// ⚠️ ATTENZIONE QUI: se ti dà errore su "u.Punti_xp",
-			// guardalo nel tuo file models.go e cambialo in u.PuntiXP o u.PuntiXp
+			ID:    fmt.Sprintf("%v", u.ID),
+			Nome:  u.Nome,
 			Punti: u.PuntiXP,
 			Rank:  i + 1,
 		})
@@ -349,13 +386,15 @@ func (c *UtenteController) GetClassifica(w http.ResponseWriter, r *http.Request)
 
 func (c *UtenteController) SalvaPushToken(w http.ResponseWriter, r *http.Request) {
 	idAtleta := chi.URLParam(r, "id")
+	authID, _ := middleware.GetAuthUser(r)
+	if authID != idAtleta {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
 
-	// Contenuto della notifica
 	var payload struct {
 		PushToken string `json:"push_token"`
 	}
-
-	// Controlliamo l'integrita del payload
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		http.Error(w, "JSON non valido", http.StatusBadRequest)
 		return
@@ -372,5 +411,5 @@ func (c *UtenteController) SalvaPushToken(w http.ResponseWriter, r *http.Request
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(`"message" : "Push token salvato con successo"`))
+	w.Write([]byte(`{"message": "Push token salvato con successo"}`))
 }

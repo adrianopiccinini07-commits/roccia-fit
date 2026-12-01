@@ -1,11 +1,13 @@
 package controllers
 
 import (
-	"encoding/json" // serve a lavorare con i json
-	"net/http"      // crea il server http gestendo post, get, put e delete
-	"os"            // permette di leggere le variabili d'ambiente
-	"time"          // date e orari
+	"encoding/json"
+	"net/http"
+	"os"
+	"strings"
+	"time"
 
+	"github.com/adrianopiccinini/roccia-fit-api/pkg/middleware"
 	"github.com/adrianopiccinini/roccia-fit-api/pkg/models"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
@@ -17,78 +19,91 @@ type AuthController struct {
 	DB *gorm.DB
 }
 
-// Struttura per lettura dati login
 type Credenziali struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
 }
 
+type RegistrazioneReq struct {
+	Nome            string `json:"nome"`
+	Cognome         string `json:"cognome"`
+	Email           string `json:"email"`
+	Password        string `json:"password"`
+	AccettaPrivacy  bool   `json:"accetta_privacy"`
+	AccettaSalute   bool   `json:"accetta_salute"`
+	Maggiorenne     bool   `json:"maggiorenne"`
+	VersioneTermini string `json:"versione_termini"`
+}
+
 type CambioPswReq struct {
-	Email      string `json:"email"`
 	VecchiaPsw string `json:"vecchia_psw"`
 	NuovaPsw   string `json:"nuova_psw"`
 }
 
-// Struttura del Token JWT (carta d'identita contenuta nel token) Json Web Token
 type Claims struct {
 	UtenteID string `json:"utente_id"`
+	Ruolo    string `json:"ruolo"`
 	jwt.RegisteredClaims
 }
 
-// RegistrazioneSicura godoc
-// @Summary Registrazione nuovo utente
-// @Description Crea un account con password crittografata
-// @Tags Autenticazione
-// @Accept json
-// @Produce json
-// @Param utente body models.Utente true "Dati utente"
-// @Success 201 {object} models.Utente
-// @Failure 400 {string} string "Errore nella decodifica"
-// @Router /auth/registrati [post]
-
 func (c *AuthController) RegistrazioneSicura(w http.ResponseWriter, r *http.Request) {
-	var nuovoUtente models.Utente
-
-	if err := json.NewDecoder(r.Body).Decode(&nuovoUtente); err != nil {
+	var req RegistrazioneReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Errore nella decodifica", http.StatusBadRequest)
 		return
 	}
 
-	nuovoUtente.CF = uuid.New().String()
+	req.Email = strings.TrimSpace(strings.ToLower(req.Email))
+	req.Nome = strings.TrimSpace(req.Nome)
 
-	// Bcrypt prende la password in chiaro e genera l'hash irreversibile
-	hash, err := bcrypt.GenerateFromPassword([]byte(nuovoUtente.Psw), 10)
+	if req.Nome == "" || req.Email == "" || len(req.Password) < 8 {
+		http.Error(w, "Nome, email e password (minimo 8 caratteri) sono obbligatori", http.StatusBadRequest)
+		return
+	}
+
+	if !req.AccettaPrivacy || !req.AccettaSalute || !req.Maggiorenne {
+		http.Error(w, "Devi confermare di essere maggiorenne e accettare Privacy e trattamento dati salute", http.StatusBadRequest)
+		return
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), 10)
 	if err != nil {
 		http.Error(w, "Errore nella crittografia della password", http.StatusInternalServerError)
 		return
 	}
 
-	nuovoUtente.ID = uuid.New().String()
-	nuovoUtente.Psw = string(hash) //Salviamo l'hash nel db non la password
-
-	if risultato := c.DB.Create(&nuovoUtente); risultato.Error != nil {
-		http.Error(w, "Errore durante la creazione dell'utente", http.StatusInternalServerError)
-		return
+	now := time.Now()
+	versione := req.VersioneTermini
+	if versione == "" {
+		versione = "1.0"
 	}
 
-	nuovoUtente.Psw = ""
+	nuovoUtente := models.Utente{
+		ID:                uuid.New().String(),
+		Nome:              req.Nome,
+		Cognome:           strings.TrimSpace(req.Cognome),
+		CF:                uuid.New().String(),
+		Email:             req.Email,
+		Psw:               string(hash),
+		Ruolo:             "ATLETA", // Mai fidarsi del ruolo inviato dal client
+		PuntiXP:           0,
+		Livello:           1,
+		ConsensoPrivacyAt: &now,
+		ConsensoSaluteAt:  &now,
+		VersioneTermini:   versione,
+		Maggiorenne:       true,
+	}
+
+	if risultato := c.DB.Create(&nuovoUtente); risultato.Error != nil {
+		http.Error(w, "Email già registrata o errore durante la creazione", http.StatusConflict)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(nuovoUtente)
 }
 
-// Login godoc
-// @Summary Autenticazione utente
-// @Description Verifica email e password e restituisce un token JWT
-// @Tags Autenticazione
-// @Accept json
-// @Produce json
-// @Param credenziali body Credenziali true "Dati di accesso"
-// @Success 200 {object} map[string]interface{}
-// @Failure 400 {string} string "Richiesta non valida"
-// @Failure 401 {string} string "Credenziali errate"
-// @Router /auth/login [post]
 func (c *AuthController) Login(w http.ResponseWriter, r *http.Request) {
 	var creds Credenziali
 	if err := json.NewDecoder(r.Body).Decode(&creds); err != nil {
@@ -96,42 +111,35 @@ func (c *AuthController) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// --- NUOVO CONTROLLO DI SICUREZZA ---
-	// Blocchiamo immediatamente chi tenta di accedere con campi vuoti
+	creds.Email = strings.TrimSpace(strings.ToLower(creds.Email))
 	if creds.Email == "" || creds.Password == "" {
 		http.Error(w, "Email e password sono obbligatori", http.StatusBadRequest)
 		return
 	}
-	// ------------------------------------
 
 	var utente models.Utente
-	// 1. Cerchiamo l'utente tramite l'email
-	if err := c.DB.Where("email = ?", creds.Email).First(&utente).Error; err != nil {
+	if err := c.DB.Where("LOWER(email) = ?", creds.Email).First(&utente).Error; err != nil {
 		http.Error(w, "Credenziali errate", http.StatusUnauthorized)
 		return
 	}
 
-	// 2. Confrontiamo la password inserita con l'hash salvato nel database
 	if err := bcrypt.CompareHashAndPassword([]byte(utente.Psw), []byte(creds.Password)); err != nil {
-		http.Error(w, "Credenziali Errate", http.StatusUnauthorized)
+		http.Error(w, "Credenziali errate", http.StatusUnauthorized)
 		return
 	}
 
-	// Applichiamo una scadenza a tale token e la inseriamo in claims dove ci sono tutti i dati NON CIFRATI
 	scadenza := time.Now().Add(7 * 24 * time.Hour)
 	claims := &Claims{
 		UtenteID: utente.ID,
+		Ruolo:    strings.ToUpper(utente.Ruolo),
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(scadenza),
 		},
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-
-	//JWT_SECRET e' una chiave che conosce solo il mio backend
 	chiaveSegreta := os.Getenv("JWT_SECRET")
 	tokenString, err := token.SignedString([]byte(chiaveSegreta))
-
 	if err != nil {
 		http.Error(w, "Errore nella generazione del token", http.StatusInternalServerError)
 		return
@@ -148,31 +156,32 @@ func (c *AuthController) Login(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// CambiaPassword godoc
-// @Summary Modifica password
-// @Description Aggiorna la password verificando la precedente
-// @Tags Autenticazione
-// @Accept json
-// @Produce json
-// @Param credenziali body CambioPswReq true "Dati cambio password"
-// @Security BearerAuth
-// @Success 200 {string} string "Password aggiornata con successo"
-// @Router /auth/password [put]
 func (c *AuthController) CambiaPassword(w http.ResponseWriter, r *http.Request) {
+	authID, _ := middleware.GetAuthUser(r)
+	if authID == "" {
+		http.Error(w, "Non autorizzato", http.StatusUnauthorized)
+		return
+	}
+
 	var req CambioPswReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Richiesta non valida", http.StatusBadRequest)
 		return
 	}
 
+	if len(req.NuovaPsw) < 8 {
+		http.Error(w, "La nuova password deve avere almeno 8 caratteri", http.StatusBadRequest)
+		return
+	}
+
 	var utente models.Utente
-	if err := c.DB.Where("email = ?", req.Email).First(&utente).Error; err != nil {
+	if err := c.DB.First(&utente, "id = ?", authID).Error; err != nil {
 		http.Error(w, "Utente non trovato", http.StatusNotFound)
 		return
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(utente.Psw), []byte(req.VecchiaPsw)); err != nil {
-		http.Error(w, "La vecchia password non e' valida", http.StatusUnauthorized)
+		http.Error(w, "La vecchia password non è valida", http.StatusUnauthorized)
 		return
 	}
 
@@ -184,7 +193,7 @@ func (c *AuthController) CambiaPassword(w http.ResponseWriter, r *http.Request) 
 
 	utente.Psw = string(nuovoHash)
 	if err := c.DB.Save(&utente).Error; err != nil {
-		http.Error(w, "Errore durante l'aggironamento della password", http.StatusInternalServerError)
+		http.Error(w, "Errore durante l'aggiornamento della password", http.StatusInternalServerError)
 		return
 	}
 

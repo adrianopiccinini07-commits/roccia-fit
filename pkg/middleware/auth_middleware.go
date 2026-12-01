@@ -9,6 +9,13 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
+type contextKey string
+
+const (
+	ContextUserIDKey contextKey = "utente_id"
+	ContextRuoloKey  contextKey = "ruolo"
+)
+
 func AuthMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authHeader := r.Header.Get("Authorization")
@@ -17,7 +24,6 @@ func AuthMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// Il formato standard e' "Bearer <tuo_token>"
 		parti := strings.Split(authHeader, " ")
 		if len(parti) != 2 || parti[0] != "Bearer" {
 			http.Error(w, "Accesso Negato: Formato token non valido", http.StatusUnauthorized)
@@ -28,7 +34,6 @@ func AuthMiddleware(next http.Handler) http.Handler {
 		chiaveSegreta := os.Getenv("JWT_SECRET")
 
 		token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
-
 			if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 				return nil, http.ErrAbortHandler
 			}
@@ -41,11 +46,21 @@ func AuthMiddleware(next http.Handler) http.Handler {
 		}
 
 		if claims, ok := token.Claims.(jwt.MapClaims); ok && token.Valid {
-			ctx := context.WithValue(r.Context(), "utente_id", claims["utente_id"])
+			userID, _ := claims["utente_id"].(string)
+			ruolo, _ := claims["ruolo"].(string)
+
+			ctx := context.WithValue(r.Context(), ContextUserIDKey, userID)
+			ctx = context.WithValue(ctx, ContextRuoloKey, strings.ToUpper(ruolo))
 			next.ServeHTTP(w, r.WithContext(ctx))
 		} else {
 			http.Error(w, "Accesso negato: Dati token illeggibili", http.StatusUnauthorized)
 		}
-
 	})
+}
+
+// GetAuthUser estrae ID e Ruolo dell'utente autenticato dal context
+func GetAuthUser(r *http.Request) (string, string) {
+	userID, _ := r.Context().Value(ContextUserIDKey).(string)
+	ruolo, _ := r.Context().Value(ContextRuoloKey).(string)
+	return userID, ruolo
 }

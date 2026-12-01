@@ -8,28 +8,33 @@ import (
 )
 
 type Utente struct {
-	ID        string `gorm:"primaryKey;type:varchar(36)"`
-	Nome      string
-	Cognome   string
-	CF        string `gorm:"unique;not null"`
-	Telefono  string
-	Email     string `gorm:"unique;not null"` // l'email non puo essere vuota
-	Psw       string `json:"password"`
-	Ruolo     string // "COACH" , "ATLETA" o "CLIENTE"
+	ID        string `gorm:"primaryKey;type:varchar(36)" json:"id"`
+	Nome      string `json:"nome"`
+	Cognome   string `json:"cognome"`
+	CF        string `gorm:"unique;not null" json:"cf"`
+	Telefono  string `json:"telefono"`
+	Email     string `gorm:"unique;not null" json:"email"`
+	Psw       string `json:"-"`     // Mai esposto nelle risposte JSON
+	Ruolo     string `json:"ruolo"` // "COACH" o "ATLETA"
 	Categoria string `gorm:"size:50" json:"categoria"`
 	PuntiXP   int    `gorm:"default:0" json:"punti_xp"`
 	Livello   int    `gorm:"default:1" json:"livello"`
+	PushToken string `gorm:"size:255" json:"push_token"`
 
-	PushToken string `gorm:"size:255" json:"livello"`
+	// Tracciamento Consensi GDPR (Art. 9 dati salute)
+	ConsensoPrivacyAt *time.Time `json:"consenso_privacy_at"`
+	ConsensoSaluteAt  *time.Time `json:"consenso_salute_at"`
+	VersioneTermini   string     `gorm:"size:20" json:"versione_termini"`
+	Maggiorenne       bool       `gorm:"default:false" json:"maggiorenne"`
 
-	SchedaRicevute []SchedaAllenamento `gorm:"foreignKey:IDAtleta"`
-	SchedaCreate   []SchedaAllenamento `gorm:"foreignKey:IDCoach"`
+	SchedaRicevute []SchedaAllenamento `gorm:"foreignKey:IDAtleta" json:"scheda_ricevute,omitempty"`
+	SchedaCreate   []SchedaAllenamento `gorm:"foreignKey:IDCoach" json:"scheda_create,omitempty"`
 
-	Allenamenti  []Allenamento  `gorm:"foreignKey:IDAtleta"`
-	PesiCorporeo []PesoCorporeo `gorm:"foreignKey:IDAtleta"`
-	CheckFoto    []CheckFoto    `gorm:"foreignKey:IDAtleta"`
+	Allenamenti  []Allenamento  `gorm:"foreignKey:IDAtleta" json:"allenamenti,omitempty"`
+	PesiCorporeo []PesoCorporeo `gorm:"foreignKey:IDAtleta" json:"pesi_corporeo,omitempty"`
+	CheckFoto    []CheckFoto    `gorm:"foreignKey:IDAtleta" json:"check_foto,omitempty"`
 
-	AtletiSeguiti []*Utente `gorm:"many2many:coach_atleta;joinForeignKey:coach_id;joinReferences:atleta_id"`
+	AtletiSeguiti []*Utente `gorm:"many2many:coach_atleta;joinForeignKey:coach_id;joinReferences:atleta_id" json:"atleti_seguiti,omitempty"`
 }
 
 type SchedaAllenamento struct {

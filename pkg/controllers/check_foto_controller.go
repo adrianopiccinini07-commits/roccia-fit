@@ -1,11 +1,14 @@
 package controllers
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/adrianopiccinini/roccia-fit-api/pkg/models"
@@ -18,25 +21,67 @@ type CheckFotoController struct {
 	DB *gorm.DB
 }
 
-// UploadImmagine godoc
-// @Summary Carica foto condizione
-// @Description Salva il file fisico della foto di check (Max 10MB)
-// @Tags Check Fotografici
-// @Accept multipart/form-data
-// @Produce json
-// @Param foto formData file true "File immagine"
-// @Security BearerAuth
-// @Success 201 {object} map[string]string
-// @Router /check/upload [post]
-func (c *CheckFotoController) UploadImmagine(w http.ResponseWriter, r *http.Request) {
-	// Limitiamo la dimensione della richiesta (es. 10 MB massimo)
-	err := r.ParseMultipartForm(10 << 20)
+// caricaSuSupabase carica i byte nel bucket privato "checks" e restituisce un URL firmato
+func caricaSuSupabase(fileBytes []byte, nomeFile string, contentType string) (string, error) {
+	supabaseURL := strings.TrimRight(os.Getenv("SUPABASE_URL"), "/")
+	serviceKey := os.Getenv("SUPABASE_SERVICE_KEY")
+	if supabaseURL == "" || serviceKey == "" {
+		return "", fmt.Errorf("SUPABASE_URL o SUPABASE_SERVICE_KEY non configurati")
+	}
+
+	// 1. Upload nel bucket privato "checks"
+	uploadURL := fmt.Sprintf("%s/storage/v1/object/checks/%s", supabaseURL, nomeFile)
+	req, err := http.NewRequest("POST", uploadURL, bytes.NewReader(fileBytes))
 	if err != nil {
-		http.Error(w, "File troppo grande o richiesta non valida", http.StatusBadRequest)
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+serviceKey)
+	req.Header.Set("Content-Type", contentType)
+
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("errore upload Supabase (%d): %s", resp.StatusCode, string(body))
+	}
+
+	// 2. Generazione Signed URL (valido 7 giorni = 604800 secondi)
+	signURL := fmt.Sprintf("%s/storage/v1/object/sign/checks/%s", supabaseURL, nomeFile)
+	signPayload := []byte(`{"expiresIn": 604800}`)
+	signReq, err := http.NewRequest("POST", signURL, bytes.NewBuffer(signPayload))
+	if err != nil {
+		return "", err
+	}
+	signReq.Header.Set("Authorization", "Bearer "+serviceKey)
+	signReq.Header.Set("Content-Type", "application/json")
+
+	signResp, err := client.Do(signReq)
+	if err != nil {
+		return "", err
+	}
+	defer signResp.Body.Close()
+
+	var signData struct {
+		SignedURL string `json:"signedURL"`
+	}
+	if err := json.NewDecoder(signResp.Body).Decode(&signData); err != nil || signData.SignedURL == "" {
+		return "", fmt.Errorf("impossibile generare signed URL")
+	}
+
+	return supabaseURL + "/storage/v1" + signData.SignedURL, nil
+}
+
+func (c *CheckFotoController) UploadImmagine(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseMultipartForm(10 << 20); err != nil {
+		http.Error(w, "File troppo grande (max 10MB) o richiesta non valida", http.StatusBadRequest)
 		return
 	}
 
-	// Estraiamo il file dalla richiesta e si chiamera foto
 	file, handler, err := r.FormFile("foto")
 	if err != nil {
 		http.Error(w, "Errore nel recupero del file", http.StatusBadRequest)
@@ -44,61 +89,49 @@ func (c *CheckFotoController) UploadImmagine(w http.ResponseWriter, r *http.Requ
 	}
 	defer file.Close()
 
-	//Creazione della cartella degli upload in caso non ci sia
-	uploadDir := "./uploads/checks"
-	if _, err := os.Stat(uploadDir); os.IsNotExist(err) {
-		os.MkdirAll(uploadDir, os.ModePerm)
-	}
-
-	// Generiamo un nome univoco uuid + estensione
-	estensione := filepath.Ext(handler.Filename)
-	nuovoNome := uuid.New().String() + estensione
-	percorsoCompleto := filepath.Join(uploadDir, nuovoNome)
-
-	// Creiamo il file fisico sul server
-	dst, err := os.Create(percorsoCompleto)
+	fileBytes, err := io.ReadAll(file)
 	if err != nil {
-		http.Error(w, "Errore nella creazione del file sul server", http.StatusInternalServerError)
-		return
-	}
-	defer dst.Close()
-
-	// Copiamo i byte caricati nel file del server
-	if _, err := io.Copy(dst, file); err != nil {
-		http.Error(w, "Errore durante il salvataggio dei dati", http.StatusInternalServerError)
+		http.Error(w, "Errore nella lettura del file", http.StatusInternalServerError)
 		return
 	}
 
-	// Restituiamo il percorso relativo da salvare nel database
-	urlFile := "/uploads/checks/" + nuovoNome
+	// Controllo sicurezza: accetta solo immagini reali
+	contentType := http.DetectContentType(fileBytes)
+	if contentType != "image/jpeg" && contentType != "image/png" && contentType != "image/webp" {
+		http.Error(w, "Formato non consentito: carica solo JPG, PNG o WEBP", http.StatusBadRequest)
+		return
+	}
+
+	estensione := filepath.Ext(handler.Filename)
+	if estensione == "" {
+		estensione = ".jpg"
+	}
+	nuovoNome := uuid.New().String() + estensione
+
+	urlFirmato, err := caricaSuSupabase(fileBytes, nuovoNome, contentType)
+	if err != nil {
+		http.Error(w, "Errore salvataggio cloud: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(map[string]string{"url_foto": urlFile})
+	json.NewEncoder(w).Encode(map[string]string{"url_foto": urlFirmato})
 }
 
-// AggiungiCheckFoto salva i dati e il link dell'immagine del check
-
-// AggiungiCheckFoto godoc
-// @Summary Salva dati check
-// @Description Registra nel database il link della foto caricata e la data
-// @Tags Check Fotografici
-// @Accept json
-// @Produce json
-// @Param check body models.CheckFoto true "Dati check"
-// @Security BearerAuth
-// @Success 201 {object} models.CheckFoto
-// @Router /check [post]
 func (c *CheckFotoController) AggiungiCheckFoto(w http.ResponseWriter, r *http.Request) {
 	var nuovoCheck models.CheckFoto
-
 	if err := json.NewDecoder(r.Body).Decode(&nuovoCheck); err != nil {
 		http.Error(w, "Errore nella decodifica del JSON", http.StatusBadRequest)
 		return
 	}
 
-	nuovoCheck.ID = uuid.New().String()
+	if !puoAccedere(r, nuovoCheck.IDAtleta) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
 
+	nuovoCheck.ID = uuid.New().String()
 	if nuovoCheck.Data.IsZero() {
 		nuovoCheck.Data = time.Now()
 	}
@@ -113,22 +146,14 @@ func (c *CheckFotoController) AggiungiCheckFoto(w http.ResponseWriter, r *http.R
 	json.NewEncoder(w).Encode(nuovoCheck)
 }
 
-// GetCheckAtleta recupera la galleria storica dei check di un atleta
-
-// GetCheckAtleta godoc
-// @Summary Storico check
-// @Description Recupera la galleria storica dei check di un atleta
-// @Tags Check Fotografici
-// @Produce json
-// @Param idAtleta path string true "ID Atleta"
-// @Security BearerAuth
-// @Success 200 {array} models.CheckFoto
-// @Router /check/atleta/{idAtleta} [get]
 func (c *CheckFotoController) GetCheckAtleta(w http.ResponseWriter, r *http.Request) {
 	idAtleta := chi.URLParam(r, "idAtleta")
+	if !puoAccedere(r, idAtleta) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
 
 	var checkFoto []models.CheckFoto
-
 	if err := c.DB.Where("id_atleta = ?", idAtleta).Order("data desc").Find(&checkFoto).Error; err != nil {
 		http.Error(w, "Errore durante il recupero dei check", http.StatusInternalServerError)
 		return
@@ -139,21 +164,21 @@ func (c *CheckFotoController) GetCheckAtleta(w http.ResponseWriter, r *http.Requ
 	json.NewEncoder(w).Encode(checkFoto)
 }
 
-// DeleteCheckFoto rimuove un check specifico
-
-// DeleteCheckFoto godoc
-// @Summary Elimina check
-// @Description Rimuove logicamente (Soft Delete) una foto di check
-// @Tags Check Fotografici
-// @Produce json
-// @Param id path string true "ID Check"
-// @Security BearerAuth
-// @Success 200 {string} string "Foto eliminata"
-// @Router /check/{id} [delete]
 func (c *CheckFotoController) DeleteCheckFoto(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 
-	if err := c.DB.Delete(&models.CheckFoto{}, "id = ?", id).Error; err != nil {
+	var check models.CheckFoto
+	if err := c.DB.First(&check, "id = ?", id).Error; err != nil {
+		http.Error(w, "Check non trovato", http.StatusNotFound)
+		return
+	}
+
+	if !puoAccedere(r, check.IDAtleta) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
+
+	if err := c.DB.Delete(&check).Error; err != nil {
 		http.Error(w, "Errore durante l'eliminazione", http.StatusInternalServerError)
 		return
 	}
@@ -163,15 +188,6 @@ func (c *CheckFotoController) DeleteCheckFoto(w http.ResponseWriter, r *http.Req
 	w.Write([]byte(`{"message": "Foto di check eliminata con successo"}`))
 }
 
-// GetCheckFotoByID godoc
-// @Summary Singolo check
-// @Description Recupera i dettagli di una singola foto
-// @Tags Check Fotografici
-// @Produce json
-// @Param id path string true "ID Check"
-// @Security BearerAuth
-// @Success 200 {object} models.CheckFoto
-// @Router /check/{id} [get]
 func (c *CheckFotoController) GetCheckFotoByID(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 
@@ -181,22 +197,16 @@ func (c *CheckFotoController) GetCheckFotoByID(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	if !puoAccedere(r, check.IDAtleta) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(check)
 }
 
-// UpdateCheckFoto godoc
-// @Summary Aggiorna check
-// @Description Modifica i dati di un check fotografico esistente
-// @Tags Check Fotografici
-// @Accept json
-// @Produce json
-// @Param id path string true "ID Check"
-// @Param check body models.CheckFoto true "Dati da aggiornare"
-// @Security BearerAuth
-// @Success 200 {object} models.CheckFoto
-// @Router /check/{id} [put]
 func (c *CheckFotoController) UpdateCheckFoto(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 
@@ -206,9 +216,14 @@ func (c *CheckFotoController) UpdateCheckFoto(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	if !puoAccedere(r, check.IDAtleta) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
+
 	var datiAggiornati models.CheckFoto
 	if err := json.NewDecoder(r.Body).Decode(&datiAggiornati); err != nil {
-		http.Error(w, "Errore durante la creazione", http.StatusInternalServerError)
+		http.Error(w, "Dati non validi", http.StatusBadRequest)
 		return
 	}
 
