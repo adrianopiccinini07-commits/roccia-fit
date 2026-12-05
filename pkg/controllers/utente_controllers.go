@@ -186,10 +186,25 @@ func (c *UtenteController) DeleteUtente(w http.ResponseWriter, r *http.Request) 
 		tx.Unscoped().Where("id_atleta = ?", id).Delete(&models.CheckFoto{})
 		tx.Unscoped().Where("id_mittente = ? OR id_destinatario = ?", id, id).Delete(&models.Messaggio{})
 		tx.Unscoped().Where("id_atleta = ?", id).Delete(&models.Feedback{})
+
+		// Pulizia Cardio e Sessioni
+		tx.Exec("DELETE FROM sessione_cardios WHERE id_protocollo IN (SELECT id FROM protocollo_cardios WHERE id_atleta = ?)", id)
 		tx.Unscoped().Where("id_atleta = ?", id).Delete(&models.ProtocolloCardio{})
+
+		// Pulizia Dieta e gerarchia pasti/alimenti
+		tx.Exec("DELETE FROM alternativa_alimentos WHERE id_alimento_pasto IN (SELECT id FROM alimento_pastos WHERE id_pasto IN (SELECT id FROM pastos WHERE id_giorno_dieta IN (SELECT id FROM giorno_dietas WHERE id_dieta IN (SELECT id FROM dieta WHERE id_atleta = ?))))", id)
+		tx.Exec("DELETE FROM alimento_pastos WHERE id_pasto IN (SELECT id FROM pastos WHERE id_giorno_dieta IN (SELECT id FROM giorno_dietas WHERE id_dieta IN (SELECT id FROM dieta WHERE id_atleta = ?)))", id)
+		tx.Exec("DELETE FROM pastos WHERE id_giorno_dieta IN (SELECT id FROM giorno_dietas WHERE id_dieta IN (SELECT id FROM dieta WHERE id_atleta = ?))", id)
+		tx.Exec("DELETE FROM giorno_dietas WHERE id_dieta IN (SELECT id FROM dieta WHERE id_atleta = ?)", id)
 		tx.Unscoped().Where("id_atleta = ?", id).Delete(&models.Dieta{})
-		tx.Unscoped().Where("id_atleta = ?", id).Delete(&models.SchedaAllenamento{})
+
+		// Pulizia Allenamenti e Schede
+		tx.Exec("DELETE FROM serie_eseguitas WHERE id_allenamento IN (SELECT id FROM allenamentos WHERE id_atleta = ?)", id)
 		tx.Unscoped().Where("id_atleta = ?", id).Delete(&models.Allenamento{})
+
+		tx.Exec("DELETE FROM esercizio_schedas WHERE id_giorno IN (SELECT id FROM giorno_allenamentos WHERE id_scheda IN (SELECT id FROM scheda_allenamentos WHERE id_atleta = ?))", id)
+		tx.Exec("DELETE FROM giorno_allenamentos WHERE id_scheda IN (SELECT id FROM scheda_allenamentos WHERE id_atleta = ?)", id)
+		tx.Unscoped().Where("id_atleta = ?", id).Delete(&models.SchedaAllenamento{})
 
 		return tx.Unscoped().Delete(&models.Utente{}, "id = ?", id).Error
 	})
@@ -205,11 +220,13 @@ func (c *UtenteController) DeleteUtente(w http.ResponseWriter, r *http.Request) 
 }
 
 func (c *UtenteController) AggiungiXP(w http.ResponseWriter, r *http.Request) {
-	idAtleta := chi.URLParam(r, "id")
-	if !puoAccedere(r, idAtleta) {
-		http.Error(w, "Accesso negato", http.StatusForbidden)
+	_, ruolo := middleware.GetAuthUser(r)
+	if ruolo != "COACH" {
+		http.Error(w, "Accesso negato: solo il Coach può assegnare XP manualmente", http.StatusForbidden)
 		return
 	}
+
+	idAtleta := chi.URLParam(r, "id")
 
 	var input struct {
 		XP int `json:"xp"`

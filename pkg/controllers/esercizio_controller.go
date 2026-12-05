@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/adrianopiccinini/roccia-fit-api/pkg/middleware"
 	"github.com/adrianopiccinini/roccia-fit-api/pkg/models"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -14,19 +15,14 @@ type EsercizioController struct {
 	DB *gorm.DB
 }
 
-// CreaEsercizio godoc
-// @Summary Crea esercizio
-// @Description Aggiunge un nuovo esercizio al catalogo globale
-// @Tags Esercizi
-// @Accept json
-// @Produce json
-// @Param esercizio body models.Esercizio true "Dati esercizio"
-// @Security BearerAuth
-// @Success 201 {object} models.Esercizio
-// @Router /esercizi [post]
 func (c *EsercizioController) CreaEsercizio(w http.ResponseWriter, r *http.Request) {
-	var nuovoEsercizio models.Esercizio
+	_, ruolo := middleware.GetAuthUser(r)
+	if ruolo != "COACH" {
+		http.Error(w, "Accesso negato: solo il Coach può creare esercizi", http.StatusForbidden)
+		return
+	}
 
+	var nuovoEsercizio models.Esercizio
 	if err := json.NewDecoder(r.Body).Decode(&nuovoEsercizio); err != nil {
 		http.Error(w, "Errore nella decodifica del JSON", http.StatusBadRequest)
 		return
@@ -43,21 +39,16 @@ func (c *EsercizioController) CreaEsercizio(w http.ResponseWriter, r *http.Reque
 	json.NewEncoder(w).Encode(nuovoEsercizio)
 }
 
-// CreaEserciziMultipli godoc
-// @Summary Creazione massiva esercizi
-// @Description Inserisce un array di esercizi in un colpo solo
-// @Tags Esercizi
-// @Accept json
-// @Produce json
-// @Param esercizi body []models.Esercizio true "Array di esercizi"
-// @Security BearerAuth
-// @Success 201 {array} models.Esercizio
-// @Router /esercizi/bulk [post]
 func (c *EsercizioController) CreaEserciziMultipli(w http.ResponseWriter, r *http.Request) {
-	var nuoviEsercizi []models.Esercizio
+	_, ruolo := middleware.GetAuthUser(r)
+	if ruolo != "COACH" {
+		http.Error(w, "Accesso negato: solo il Coach può creare esercizi", http.StatusForbidden)
+		return
+	}
 
+	var nuoviEsercizi []models.Esercizio
 	if err := json.NewDecoder(r.Body).Decode(&nuoviEsercizi); err != nil {
-		http.Error(w, "Errore nella decodifica del JSon", http.StatusBadRequest)
+		http.Error(w, "Errore nella decodifica del JSON", http.StatusBadRequest)
 		return
 	}
 
@@ -66,7 +57,7 @@ func (c *EsercizioController) CreaEserciziMultipli(w http.ResponseWriter, r *htt
 	}
 
 	if risultato := c.DB.Create(&nuoviEsercizi); risultato.Error != nil {
-		http.Error(w, "Errore durante il salvataggio nl database", http.StatusInternalServerError)
+		http.Error(w, "Errore durante il salvataggio nel database", http.StatusInternalServerError)
 		return
 	}
 
@@ -75,14 +66,6 @@ func (c *EsercizioController) CreaEserciziMultipli(w http.ResponseWriter, r *htt
 	json.NewEncoder(w).Encode(nuoviEsercizi)
 }
 
-// GetEsercizi godoc
-// @Summary Catalogo esercizi
-// @Description Recupera la lista completa degli esercizi disponibili
-// @Tags Esercizi
-// @Produce json
-// @Security BearerAuth
-// @Success 200 {array} models.Esercizio
-// @Router /esercizi [get]
 func (c *EsercizioController) GetEsercizi(w http.ResponseWriter, r *http.Request) {
 	var esercizi []models.Esercizio
 
@@ -96,15 +79,6 @@ func (c *EsercizioController) GetEsercizi(w http.ResponseWriter, r *http.Request
 	json.NewEncoder(w).Encode(esercizi)
 }
 
-// GetEsercizioByID godoc
-// @Summary Singolo esercizio
-// @Description Recupera i dettagli di uno specifico esercizio tramite ID
-// @Tags Esercizi
-// @Produce json
-// @Param id path string true "ID Esercizio"
-// @Security BearerAuth
-// @Success 200 {object} models.Esercizio
-// @Router /esercizi/{id} [get]
 func (c *EsercizioController) GetEsercizioByID(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 
@@ -119,18 +93,13 @@ func (c *EsercizioController) GetEsercizioByID(w http.ResponseWriter, r *http.Re
 	json.NewEncoder(w).Encode(esercizio)
 }
 
-// UpdateEsercizio godoc
-// @Summary Aggiorna esercizio
-// @Description Modifica i dati (es. nome o gruppo muscolare) di un esercizio
-// @Tags Esercizi
-// @Accept json
-// @Produce json
-// @Param id path string true "ID Esercizio"
-// @Param esercizio body models.Esercizio true "Dati da aggiornare"
-// @Security BearerAuth
-// @Success 200 {object} models.Esercizio
-// @Router /esercizi/{id} [put]
 func (c *EsercizioController) UpdateEsercizio(w http.ResponseWriter, r *http.Request) {
+	_, ruolo := middleware.GetAuthUser(r)
+	if ruolo != "COACH" {
+		http.Error(w, "Accesso negato: solo il Coach può modificare esercizi", http.StatusForbidden)
+		return
+	}
+
 	id := chi.URLParam(r, "id")
 
 	var esercizio models.Esercizio
@@ -141,10 +110,11 @@ func (c *EsercizioController) UpdateEsercizio(w http.ResponseWriter, r *http.Req
 
 	var datiAggiornati models.Esercizio
 	if err := json.NewDecoder(r.Body).Decode(&datiAggiornati); err != nil {
-		http.Error(w, "Dati non validi", http.StatusInternalServerError)
+		http.Error(w, "Dati non validi", http.StatusBadRequest)
 		return
 	}
 
+	datiAggiornati.ID = esercizio.ID
 	c.DB.Model(&esercizio).Updates(datiAggiornati)
 
 	w.Header().Set("Content-Type", "application/json")
@@ -152,16 +122,13 @@ func (c *EsercizioController) UpdateEsercizio(w http.ResponseWriter, r *http.Req
 	json.NewEncoder(w).Encode(esercizio)
 }
 
-// DeleteEsercizio godoc
-// @Summary Elimina esercizio
-// @Description Rimuove logicamente (Soft Delete) un esercizio dal catalogo
-// @Tags Esercizi
-// @Produce json
-// @Param id path string true "ID Esercizio"
-// @Security BearerAuth
-// @Success 200 {string} string "Esercizio eliminato"
-// @Router /esercizi/{id} [delete]
 func (c *EsercizioController) DeleteEsercizio(w http.ResponseWriter, r *http.Request) {
+	_, ruolo := middleware.GetAuthUser(r)
+	if ruolo != "COACH" {
+		http.Error(w, "Accesso negato: solo il Coach può eliminare esercizi", http.StatusForbidden)
+		return
+	}
+
 	id := chi.URLParam(r, "id")
 
 	if err := c.DB.Delete(&models.Esercizio{}, "id = ?", id).Error; err != nil {

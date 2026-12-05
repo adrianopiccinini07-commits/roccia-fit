@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"time"
 
+	"github.com/adrianopiccinini/roccia-fit-api/pkg/middleware"
 	"github.com/adrianopiccinini/roccia-fit-api/pkg/models"
 	"gorm.io/gorm"
 )
@@ -16,13 +18,11 @@ type ChatAIController struct {
 	DB *gorm.DB
 }
 
-// Struttura per ricevere la richiesta dall'app mobile
 type AIRequest struct {
 	IDAtleta  string `json:"id_atleta"`
 	Messaggio string `json:"messaggio"`
 }
 
-// Strutture per comunicare con l'API di OpenAI
 type OpenAIMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
@@ -39,7 +39,6 @@ type OpenAIResponse struct {
 	} `json:"choices"`
 }
 
-// GeneraRispostaAI riceve la domanda, inietta il contesto fisico e chiama l'AI
 func (c *ChatAIController) GeneraRispostaAI(w http.ResponseWriter, r *http.Request) {
 	var req AIRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -47,7 +46,15 @@ func (c *ChatAIController) GeneraRispostaAI(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// 1. RECUPERO IL CONTESTO DELL'ATLETA DAL DATABASE
+	if req.IDAtleta == "" {
+		req.IDAtleta, _ = middleware.GetAuthUser(r)
+	}
+
+	if !puoAccedere(r, req.IDAtleta) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
+
 	var utente models.Utente
 	c.DB.First(&utente, "id = ?", req.IDAtleta)
 
@@ -62,7 +69,6 @@ func (c *ChatAIController) GeneraRispostaAI(w http.ResponseWriter, r *http.Reque
 		kcal = dietaAttiva.GiorniDieta[0].TargetKcal
 	}
 
-	// 2. CREAZIONE DEL SYSTEM PROMPT INVISIBILE (La Magia)
 	systemPrompt := fmt.Sprintf(`Sei il Coach virtuale AI dell'app RocciaFit. 
 	Parli in modo diretto, motivante e tecnico (stile bodybuilding). 
 	Ecco i dati attuali dell'atleta con cui stai parlando:
@@ -73,9 +79,8 @@ func (c *ChatAIController) GeneraRispostaAI(w http.ResponseWriter, r *http.Reque
 	Rispondi alla sua domanda basandoti su questi dati in modo conciso, senza superare le 4-5 righe.`,
 		utente.Nome, utente.Categoria, ultimaPesata.Peso, kcal)
 
-	// 3. PREPARAZIONE DEL PAYLOAD PER OPENAI
 	openAIReq := OpenAIRequest{
-		Model: "gpt-4o-mini", // Il modello economico ma intelligente
+		Model: "gpt-4o-mini",
 		Messages: []OpenAIMessage{
 			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: req.Messaggio},
@@ -84,18 +89,21 @@ func (c *ChatAIController) GeneraRispostaAI(w http.ResponseWriter, r *http.Reque
 
 	bodyBytes, _ := json.Marshal(openAIReq)
 
-	// 4. CHIAMATA HTTP ALL'API DELL'AI
 	apiKey := os.Getenv("OPENAI_API_KEY")
 	if apiKey == "" {
 		http.Error(w, "API Key mancante nel server", http.StatusInternalServerError)
 		return
 	}
 
-	httpReq, _ := http.NewRequest("POST", "https://api.openai.com/v1/chat/completions", bytes.NewBuffer(bodyBytes))
+	httpReq, err := http.NewRequest("POST", "https://api.openai.com/v1/chat/completions", bytes.NewBuffer(bodyBytes))
+	if err != nil {
+		http.Error(w, "Errore interno richiesta AI", http.StatusInternalServerError)
+		return
+	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+apiKey)
 
-	client := &http.Client{}
+	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Do(httpReq)
 	if err != nil || resp.StatusCode != 200 {
 		http.Error(w, "Errore di comunicazione con l'intelligenza artificiale", http.StatusInternalServerError)
@@ -103,7 +111,6 @@ func (c *ChatAIController) GeneraRispostaAI(w http.ResponseWriter, r *http.Reque
 	}
 	defer resp.Body.Close()
 
-	// 5. DECODIFICA DELLA RISPOSTA
 	bodyData, _ := io.ReadAll(resp.Body)
 	var openAIResp OpenAIResponse
 	json.Unmarshal(bodyData, &openAIResp)
@@ -113,7 +120,6 @@ func (c *ChatAIController) GeneraRispostaAI(w http.ResponseWriter, r *http.Reque
 		rispostaFinale = openAIResp.Choices[0].Message.Content
 	}
 
-	// 6. INVIO AL FRONTEND
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{
 		"risposta": rispostaFinale,

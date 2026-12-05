@@ -110,12 +110,13 @@ type PesoCorporeo struct {
 }
 
 type CheckFoto struct {
-	ID       string `gorm:"primaryKey;type:varchar(36)"`
-	IDAtleta string
-	Data     time.Time
-	UrlFoto  string
-
-	DeletedAt gorm.DeletedAt `json:"-" gorm:"index"`
+	ID             string    `gorm:"type:uuid;primaryKey" json:"id"`
+	IDAtleta       string    `gorm:"type:uuid;not null;index" json:"id_atleta"`
+	Data           time.Time `json:"data"`
+	FotoFrontale   string    `json:"foto_frontale"`
+	FotoLaterale   string    `json:"foto_laterale"`
+	FotoPosteriore string    `json:"foto_posteriore"`
+	UrlFoto        string    `json:"url_foto,omitempty"` // Retrocompatibilità
 }
 
 // --- STRUTTURE CARDIO E NEAT ---

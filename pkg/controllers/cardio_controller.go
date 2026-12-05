@@ -21,15 +21,17 @@ func (c *CardioController) SalvaCardio(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Usiamo una transazione: eliminiamo il vecchio protocollo (se esiste) e salviamo il nuovo
+	if !puoAccedere(r, input.IDAtleta) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
+
 	err := c.DB.Transaction(func(tx *gorm.DB) error {
 		var existing models.ProtocolloCardio
 		if err := tx.Where("id_atleta = ?", input.IDAtleta).First(&existing).Error; err == nil {
-			// Se esiste un protocollo precedente, lo cancelliamo (le sessioni verranno rimosse a cascata)
 			tx.Delete(&existing)
 		}
 
-		// Creiamo il nuovo protocollo da zero
 		if err := tx.Create(&input).Error; err != nil {
 			return err
 		}
@@ -37,7 +39,7 @@ func (c *CardioController) SalvaCardio(w http.ResponseWriter, r *http.Request) {
 	})
 
 	if err != nil {
-		http.Error(w, "Errore salvataggio cardio: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, "Errore salvataggio cardio", http.StatusInternalServerError)
 		return
 	}
 
@@ -49,9 +51,12 @@ func (c *CardioController) SalvaCardio(w http.ResponseWriter, r *http.Request) {
 // Recupera il protocollo Cardio di un atleta specifico
 func (c *CardioController) GetCardioAtleta(w http.ResponseWriter, r *http.Request) {
 	idAtleta := chi.URLParam(r, "idAtleta")
-	var protocollo models.ProtocolloCardio
+	if !puoAccedere(r, idAtleta) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
 
-	// Preload per includere l'array delle sessioni
+	var protocollo models.ProtocolloCardio
 	result := c.DB.Preload("Sessioni").Where("id_atleta = ?", idAtleta).First(&protocollo)
 
 	if result.Error != nil {

@@ -16,6 +16,17 @@ type StatsController struct {
 func (c *StatsController) GetTonnellaggio(w http.ResponseWriter, r *http.Request) {
 	idAllenamento := chi.URLParam(r, "idAllenamento")
 
+	var allenamento models.Allenamento
+	if err := c.DB.First(&allenamento, "id = ?", idAllenamento).Error; err != nil {
+		http.Error(w, "Allenamento non trovato", http.StatusNotFound)
+		return
+	}
+
+	if !puoAccedere(r, allenamento.IDAtleta) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
+
 	var serie []models.SerieEseguita
 	if err := c.DB.Where("id_allenamento = ?", idAllenamento).Find(&serie).Error; err != nil {
 		http.Error(w, "Errore nel recupero delle serie", http.StatusInternalServerError)
@@ -41,6 +52,17 @@ func (c *StatsController) GetProiezione1RM(w http.ResponseWriter, r *http.Reques
 	var serie models.SerieEseguita
 	if err := c.DB.First(&serie, "id = ?", idSerie).Error; err != nil {
 		http.Error(w, "Serie non trovata", http.StatusNotFound)
+		return
+	}
+
+	var allenamento models.Allenamento
+	if err := c.DB.First(&allenamento, "id = ?", serie.IDAllenamento).Error; err != nil {
+		http.Error(w, "Allenamento associato non trovato", http.StatusNotFound)
+		return
+	}
+
+	if !puoAccedere(r, allenamento.IDAtleta) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
 		return
 	}
 

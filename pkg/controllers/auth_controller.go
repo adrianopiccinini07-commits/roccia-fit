@@ -148,10 +148,14 @@ func (c *AuthController) Login(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"token": tokenString,
-		"utente": map[string]string{
-			"id":    utente.ID,
-			"nome":  utente.Nome,
-			"ruolo": utente.Ruolo,
+		"utente": map[string]interface{}{
+			"id":       utente.ID,
+			"nome":     utente.Nome,
+			"cognome":  utente.Cognome,
+			"email":    utente.Email,
+			"ruolo":    strings.ToUpper(utente.Ruolo),
+			"livello":  utente.Livello,
+			"punti_xp": utente.PuntiXP,
 		},
 	})
 }
@@ -200,4 +204,22 @@ func (c *AuthController) CambiaPassword(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte(`{"message": "Password aggiornata con successo"}`))
+}
+
+func (c *AuthController) GetMe(w http.ResponseWriter, r *http.Request) {
+	authID, _ := middleware.GetAuthUser(r)
+	if authID == "" {
+		http.Error(w, "Non autorizzato", http.StatusUnauthorized)
+		return
+	}
+
+	var utente models.Utente
+	if err := c.DB.First(&utente, "id = ?", authID).Error; err != nil {
+		http.Error(w, "Utente non trovato", http.StatusNotFound)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(utente)
 }

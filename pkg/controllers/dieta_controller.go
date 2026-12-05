@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/adrianopiccinini/roccia-fit-api/pkg/middleware"
 	"github.com/adrianopiccinini/roccia-fit-api/pkg/models"
 	"github.com/go-chi/chi/v5"
 	"gorm.io/gorm"
@@ -15,6 +16,12 @@ type DietaController struct {
 }
 
 func (c *DietaController) CreaDieta(w http.ResponseWriter, r *http.Request) {
+	_, ruolo := middleware.GetAuthUser(r)
+	if ruolo != "COACH" {
+		http.Error(w, "Accesso negato: solo il Coach può creare diete", http.StatusForbidden)
+		return
+	}
+
 	var dieta models.Dieta
 	if err := json.NewDecoder(r.Body).Decode(&dieta); err != nil {
 		fmt.Println("Errore DECODE JSON DIETA: ", err)
@@ -22,10 +29,9 @@ func (c *DietaController) CreaDieta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// GORM salverà automaticamente a cascata GiorniDieta, Pasti, Alimenti e Alternative
 	if err := c.DB.Create(&dieta).Error; err != nil {
 		fmt.Println("ERRORE GORM SALVATAGGIO DIETA: ", err)
-		http.Error(w, "Errore salvataggio: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, "Errore salvataggio dieta", http.StatusInternalServerError)
 		return
 	}
 
@@ -36,12 +42,16 @@ func (c *DietaController) CreaDieta(w http.ResponseWriter, r *http.Request) {
 
 func (c *DietaController) GetDietaAttivaAtleta(w http.ResponseWriter, r *http.Request) {
 	idAtleta := chi.URLParam(r, "idAtleta")
-	var dieta models.Dieta
+	if !puoAccedere(r, idAtleta) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
 
+	var dieta models.Dieta
 	result := c.DB.Preload("GiorniDieta").
 		Preload("GiorniDieta.Pasti").
 		Preload("GiorniDieta.Pasti.Alimenti").
-		Preload("GiorniDieta.Pasti.Alimenti.Alternative"). // Aggiunto per caricare le alternative
+		Preload("GiorniDieta.Pasti.Alimenti.Alternative").
 		Where("id_atleta = ? AND attiva = ?", idAtleta, true).
 		First(&dieta)
 
@@ -65,11 +75,16 @@ func (c *DietaController) GetDietaByID(w http.ResponseWriter, r *http.Request) {
 	result := c.DB.Preload("GiorniDieta").
 		Preload("GiorniDieta.Pasti").
 		Preload("GiorniDieta.Pasti.Alimenti").
-		Preload("GiorniDieta.Pasti.Alimenti.Alternative"). // Aggiunto per caricare le alternative
+		Preload("GiorniDieta.Pasti.Alimenti.Alternative").
 		First(&dieta, "id = ?", id)
 
 	if result.Error != nil {
 		http.Error(w, "Dieta non trovata", http.StatusNotFound)
+		return
+	}
+
+	if !puoAccedere(r, dieta.IDAtleta) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
 		return
 	}
 
@@ -78,11 +93,17 @@ func (c *DietaController) GetDietaByID(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *DietaController) UpdateDieta(w http.ResponseWriter, r *http.Request) {
+	_, ruolo := middleware.GetAuthUser(r)
+	if ruolo != "COACH" {
+		http.Error(w, "Accesso negato: solo il Coach può modificare diete", http.StatusForbidden)
+		return
+	}
+
 	id := chi.URLParam(r, "id")
 	var datiAggiornati models.Dieta
 
 	if err := json.NewDecoder(r.Body).Decode(&datiAggiornati); err != nil {
-		http.Error(w, "Dati JSON non trovati", http.StatusBadRequest)
+		http.Error(w, "Dati JSON non validi", http.StatusBadRequest)
 		return
 	}
 
@@ -92,13 +113,12 @@ func (c *DietaController) UpdateDieta(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Aggiornamento dei campi base
 	dieta.Nome = datiAggiornati.Nome
 	dieta.DataInizio = datiAggiornati.DataInizio
 	dieta.DataFine = datiAggiornati.DataFine
 	dieta.Attiva = datiAggiornati.Attiva
-	dieta.Acqua = datiAggiornati.Acqua // Aggiunto nuovo campo
-	dieta.Sale = datiAggiornati.Sale   // Aggiunto nuovo campo
+	dieta.Acqua = datiAggiornati.Acqua
+	dieta.Sale = datiAggiornati.Sale
 
 	if err := c.DB.Save(&dieta).Error; err != nil {
 		http.Error(w, "Errore durante l'aggiornamento", http.StatusInternalServerError)
@@ -110,8 +130,13 @@ func (c *DietaController) UpdateDieta(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *DietaController) DeleteDieta(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	_, ruolo := middleware.GetAuthUser(r)
+	if ruolo != "COACH" {
+		http.Error(w, "Accesso negato: solo il Coach può eliminare diete", http.StatusForbidden)
+		return
+	}
 
+	id := chi.URLParam(r, "id")
 	if err := c.DB.Delete(&models.Dieta{}, "id = ?", id).Error; err != nil {
 		http.Error(w, "Errore durante l'eliminazione", http.StatusInternalServerError)
 		return
@@ -122,15 +147,22 @@ func (c *DietaController) DeleteDieta(w http.ResponseWriter, r *http.Request) {
 
 func (c *DietaController) GetDieteAtleta(w http.ResponseWriter, r *http.Request) {
 	idAtleta := chi.URLParam(r, "idAtleta")
-	var diete []models.Dieta
+	if !puoAccedere(r, idAtleta) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
 
-	c.DB.Preload("GiorniDieta").
+	var diete []models.Dieta
+	if err := c.DB.Preload("GiorniDieta").
 		Preload("GiorniDieta.Pasti").
 		Preload("GiorniDieta.Pasti.Alimenti").
 		Preload("GiorniDieta.Pasti.Alimenti.Alternative").
 		Where("id_atleta = ?", idAtleta).
 		Order("created_at desc").
-		Find(&diete)
+		Find(&diete).Error; err != nil {
+		http.Error(w, "Errore nel recupero delle diete", http.StatusInternalServerError)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(diete)

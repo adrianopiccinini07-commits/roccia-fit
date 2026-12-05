@@ -42,7 +42,6 @@ func (c *AllenamentoController) GetAllenamentiAtleta(w http.ResponseWriter, r *h
 	var allenamenti []models.Allenamento
 	var totaleRecord int64
 
-	// Fix: colonna corretta id_atleta
 	c.DB.Model(&models.Allenamento{}).Where("id_atleta = ?", idAtleta).Count(&totaleRecord)
 
 	risultato := c.DB.Preload("SerieEseguite").
@@ -101,6 +100,17 @@ func (c *AllenamentoController) AggiungiSerie(w http.ResponseWriter, r *http.Req
 	var nuovaSerie models.SerieEseguita
 	if err := json.NewDecoder(r.Body).Decode(&nuovaSerie); err != nil {
 		http.Error(w, "Errore nella decodifica", http.StatusBadRequest)
+		return
+	}
+
+	var allenamento models.Allenamento
+	if err := c.DB.First(&allenamento, "id = ?", nuovaSerie.IDAllenamento).Error; err != nil {
+		http.Error(w, "Allenamento non trovato", http.StatusNotFound)
+		return
+	}
+
+	if !puoAccedere(r, allenamento.IDAtleta) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
 		return
 	}
 
@@ -168,11 +178,25 @@ func (c *AllenamentoController) UpdateSerie(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	var allenamento models.Allenamento
+	if err := c.DB.First(&allenamento, "id = ?", serie.IDAllenamento).Error; err != nil {
+		http.Error(w, "Allenamento associato non trovato", http.StatusNotFound)
+		return
+	}
+
+	if !puoAccedere(r, allenamento.IDAtleta) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
+
 	var datiAggiornati models.SerieEseguita
 	if err := json.NewDecoder(r.Body).Decode(&datiAggiornati); err != nil {
 		http.Error(w, "Dati non validi", http.StatusBadRequest)
 		return
 	}
+
+	datiAggiornati.ID = serie.ID
+	datiAggiornati.IDAllenamento = serie.IDAllenamento
 
 	c.DB.Model(&serie).Updates(datiAggiornati)
 
@@ -184,8 +208,25 @@ func (c *AllenamentoController) UpdateSerie(w http.ResponseWriter, r *http.Reque
 func (c *AllenamentoController) DeleteSerie(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 
-	if err := c.DB.Delete(&models.SerieEseguita{}, "id = ?", id).Error; err != nil {
+	var serie models.SerieEseguita
+	if err := c.DB.First(&serie, "id = ?", id).Error; err != nil {
 		http.Error(w, "Serie non trovata", http.StatusNotFound)
+		return
+	}
+
+	var allenamento models.Allenamento
+	if err := c.DB.First(&allenamento, "id = ?", serie.IDAllenamento).Error; err != nil {
+		http.Error(w, "Allenamento associato non trovato", http.StatusNotFound)
+		return
+	}
+
+	if !puoAccedere(r, allenamento.IDAtleta) {
+		http.Error(w, "Accesso negato", http.StatusForbidden)
+		return
+	}
+
+	if err := c.DB.Delete(&serie).Error; err != nil {
+		http.Error(w, "Errore durante l'eliminazione della serie", http.StatusInternalServerError)
 		return
 	}
 

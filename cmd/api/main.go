@@ -259,6 +259,8 @@ func main() {
 			r.Post("/feedback/", feedbackController.CreaFeedback)
 
 			// --- CAMBIO PASSWORD ---
+			r.Get("/auth/me", authController.GetMe)
+			r.Put("/auth/password", authController.CambiaPassword)
 			r.Put("/auth/password", authController.CambiaPassword)
 		})
 	})
